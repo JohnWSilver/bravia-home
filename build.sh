@@ -4,6 +4,17 @@ SDK="${ANDROID_SDK_ROOT:-$HOME/android-sdk}"
 BT=$SDK/build-tools/35.0.0
 JAR=$SDK/platforms/android-31/android.jar
 cd "$(dirname "$0")"
+
+# Preflight: fail early with a clear message if the toolchain is missing.
+die() { echo "build.sh: $*" >&2; exit 1; }
+[ -d "$SDK" ] || die "Android SDK not found at $SDK (set ANDROID_SDK_ROOT)"
+[ -f "$JAR" ] || die "missing platform android-31 ($JAR); install with: sdkmanager \"platforms;android-31\""
+for t in aapt2 d8 zipalign apksigner; do
+  [ -x "$BT/$t" ] || die "missing build-tools 35.0.0 ($BT/$t); install with: sdkmanager \"build-tools;35.0.0\""
+done
+for t in javac keytool zip; do
+  command -v "$t" >/dev/null || die "'$t' not found on PATH (install a JDK and zip)"
+done
 rm -rf out-build && mkdir -p out-build/res out-build/gen out-build/classes out-build/dex
 $BT/aapt2 compile --dir app/res -o out-build/res/res.zip
 $BT/aapt2 link -I $JAR --manifest app/AndroidManifest.xml --min-sdk-version 26 --target-sdk-version 31 \
