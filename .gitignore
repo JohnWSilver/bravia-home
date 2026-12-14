@@ -1,0 +1,7 @@
+out-build/
+signing/
+*.apk
+*.idsig
+*.jks
+*.keystore
+*.png
