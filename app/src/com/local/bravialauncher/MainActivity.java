@@ -10,11 +10,16 @@ import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.tv.TvContract;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.format.DateUtils;
 import android.util.Log;
@@ -384,6 +389,7 @@ public class MainActivity extends Activity implements BingWallpaper.Listener {
 
   @Override protected void onResume() {
     super.onResume();
+    pauseBackgroundMusicIfPlaying();
     BingWallpaper.addListener(this);
     showBing();
     BingWallpaper.refreshIfNeeded(this);
@@ -415,6 +421,7 @@ public class MainActivity extends Activity implements BingWallpaper.Listener {
 
   @Override protected void onNewIntent(Intent intent) {
     super.onNewIntent(intent);
+    pauseBackgroundMusicIfPlaying();
     if (firstPinned != null) firstPinned.requestFocus();
   }
 
@@ -563,5 +570,81 @@ public class MainActivity extends Activity implements BingWallpaper.Listener {
     String when = DateUtils.getRelativeTimeSpanString(t, now, DateUtils.MINUTE_IN_MILLIS,
         DateUtils.FORMAT_ABBREV_RELATIVE).toString();
     return "Recent \u00B7 " + when;
+  }
+
+  // ---------- Pause background music (e.g. Pandora) when returning Home ----------
+  static final long PAUSE_DEBOUNCE_MS = 1000;
+  static final long FOCUS_HOLD_MS = 300;
+  long lastPauseAt = 0;
+  AudioFocusRequest pauseFocusRequest;
+  final AudioManager.OnAudioFocusChangeListener pauseFocusListener =
+      new AudioManager.OnAudioFocusChangeListener() {
+        @Override public void onAudioFocusChange(int change) { }
+      };
+
+  /**
+   * If music is playing in the background (Pandora, YouTube Music, etc.), pause it.
+   * Sends KEYCODE_MEDIA_PAUSE (never PLAY_PAUSE, which could start playback) and briefly
+   * takes AUDIOFOCUS_GAIN so apps that only react to focus loss also pause, then releases
+   * focus after FOCUS_HOLD_MS so later playback is not affected.
+   */
+  void pauseBackgroundMusicIfPlaying() {
+    try {
+      final AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+      if (am == null) return;
+      boolean active;
+      try { active = am.isMusicActive(); } catch (Exception e) { return; }
+      if (!active) return;
+      long now = SystemClock.uptimeMillis();
+      // onNewIntent and onResume can both fire for one Home press; act only once.
+      if (lastPauseAt != 0 && now - lastPauseAt < PAUSE_DEBOUNCE_MS) return;
+      lastPauseAt = now;
+      Log.i(TAG, "Background music active on return to Home; pausing");
+      try {
+        long t = SystemClock.uptimeMillis();
+        am.dispatchMediaKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0));
+        am.dispatchMediaKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0));
+      } catch (Exception e) {
+        Log.w(TAG, "MEDIA_PAUSE dispatch failed: " + e);
+      }
+      try {
+        if (Build.VERSION.SDK_INT >= 26) {
+          AudioAttributes attrs = new AudioAttributes.Builder()
+              .setUsage(AudioAttributes.USAGE_MEDIA)
+              .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+              .build();
+          pauseFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+              .setAudioAttributes(attrs)
+              .setOnAudioFocusChangeListener(pauseFocusListener, h)
+              .build();
+          am.requestAudioFocus(pauseFocusRequest);
+        } else {
+          am.requestAudioFocus(pauseFocusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+        }
+      } catch (Exception e) {
+        Log.w(TAG, "Audio focus request failed: " + e);
+      }
+      h.postDelayed(new Runnable() {
+        @Override public void run() { abandonPauseFocus(am); }
+      }, FOCUS_HOLD_MS);
+    } catch (Throwable e) {
+      Log.w(TAG, "pauseBackgroundMusicIfPlaying failed: " + e);
+    }
+  }
+
+  void abandonPauseFocus(AudioManager am) {
+    try {
+      if (am == null) return;
+      if (Build.VERSION.SDK_INT >= 26) {
+        if (pauseFocusRequest != null) {
+          am.abandonAudioFocusRequest(pauseFocusRequest);
+          pauseFocusRequest = null;
+        }
+      } else {
+        am.abandonAudioFocus(pauseFocusListener);
+      }
+    } catch (Exception e) {
+      Log.w(TAG, "Abandon audio focus failed: " + e);
+    }
   }
 }
